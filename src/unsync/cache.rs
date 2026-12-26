@@ -403,6 +403,7 @@ where
             let weight = entry.policy_weight();
             self.deques.unlink_ao(&mut entry);
             Deques::unlink_wo(&mut self.deques.write_order, &mut entry);
+            self.entry_count -= 1;
             self.saturating_sub_from_total_weight(weight as u64);
         }
     }
@@ -423,6 +424,7 @@ where
             let weight = entry.policy_weight();
             self.deques.unlink_ao(&mut entry);
             crate::unsync::deques::Deques::unlink_wo(&mut self.deques.write_order, &mut entry);
+            self.entry_count -= 1;
             self.saturating_sub_from_total_weight(weight as u64);
             Some(entry.value)
         } else {
@@ -438,6 +440,7 @@ where
     pub fn invalidate_all(&mut self) {
         self.cache.clear();
         self.deques.clear();
+        self.entry_count = 0;
         self.weighted_size = 0;
     }
 
@@ -471,15 +474,18 @@ where
             .collect::<Vec<_>>();
 
         let mut invalidated = 0u64;
+        let mut invalidated_count = 0u64;
 
         keys_to_invalidate.into_iter().for_each(|k| {
             if let Some(mut entry) = cache.remove(&k) {
                 let weight = entry.policy_weight();
                 deques.unlink_ao(&mut entry);
                 Deques::unlink_wo(&mut deques.write_order, &mut entry);
-                invalidated = invalidated.saturating_sub(weight as u64);
+                invalidated = invalidated.saturating_add(weight as u64);
+                invalidated_count += 1;
             }
         });
+        self.entry_count -= invalidated_count;
         self.saturating_sub_from_total_weight(invalidated);
     }
 
@@ -1233,6 +1239,30 @@ mod tests {
         assert!(!cache.contains_key(&"b"));
         assert!(!cache.contains_key(&"c"));
         assert!(cache.contains_key(&"d"));
+    }
+
+    #[test]
+    fn sizes_after_invalidation() {
+        fn check(invalidate: impl Fn(&mut Cache<u32, u32>)) {
+            let mut cache = Cache::builder()
+                .max_capacity(100)
+                .weigher(|_k, _v| 10)
+                .build();
+            for round in 0..3 {
+                for key in 0..10 {
+                    cache.insert(key, round);
+                    assert_eq!(cache.get(&key), Some(&round));
+                }
+                assert_eq!((cache.entry_count(), cache.weighted_size()), (10, 100));
+                invalidate(&mut cache);
+                assert_eq!((cache.entry_count(), cache.weighted_size()), (0, 0));
+            }
+        }
+
+        check(|cache| cache.invalidate_all());
+        check(|cache| cache.invalidate_entries_if(|_k, _v| true));
+        check(|cache| (0..10).for_each(|key| cache.invalidate(&key)));
+        check(|cache| (0..10).for_each(|key| assert!(cache.remove(&key).is_some())));
     }
 
     #[test]
